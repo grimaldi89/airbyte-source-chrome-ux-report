@@ -166,3 +166,6 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Findings fail the check. Commenting needs a write token, which
+          # Dependabot pull requests don't get.
+          GITLEAKS_ENABLE_COMMENTS: false
