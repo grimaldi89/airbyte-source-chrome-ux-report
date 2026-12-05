@@ -208,10 +208,43 @@ flowchart LR
 
 ## Release process
 
-1. Change `manifest.yaml` / `components.py` and add unit tests.
-2. Bump `dockerImageTag` in `metadata.yaml` following semantic versioning, and add a row to the changelog in the user docs. CI fails without the changelog row.
-3. To upgrade the CDK, change `connectorBuildOptions.baseImage` in `metadata.yaml`, `version` in `manifest.yaml` and `SDM_IMAGE` in the CI workflow together. CI fails if they drift.
-4. Build the image with `airbyte-cdk image build` from the Airbyte monorepo and push it to `ghcr.io/grimaldi89/source-chrome-ux-report:<version>`.
+Changes reach `main` through `dev`, and every pull request runs the checks above plus an end-to-end test on a real Airbyte instance. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the branch model and the versioning rules.
+
+```mermaid
+flowchart LR
+  F["feature/* branch"] -- "PR: all checks + E2E" --> D["dev"]
+  D -- "PR: branch policy + all checks + E2E" --> M["main"]
+  M -- "new dockerImageTag" --> R["Release workflow"]
+  R --> I["ghcr.io image<br/>amd64 + arm64"]
+  R --> T["tag v&lt;version&gt;<br/>+ GitHub release"]
+```
+
+The image is built by [`.github/docker/Dockerfile`](../.github/docker/Dockerfile) the same way `airbyte-cdk image build` builds manifest-only connectors: the base image from `metadata.yaml` plus `manifest.yaml` and `components.py` in `source_declarative_manifest/`.
+
+### End-to-end test
+
+[`.github/workflows/e2e.yml`](../.github/workflows/e2e.yml) tests the image the way Airbyte runs it, which unit tests and plain `docker run` can't cover: the platform registering a custom connector, running `spec`, `check` and `discover` as Kubernetes jobs, storing the catalog, applying a configured catalog, and passing state between syncs.
+
+```mermaid
+sequenceDiagram
+  participant GH as GitHub runner
+  participant AB as Airbyte (abctl, kind)
+  participant C as Connector pod
+  participant API as CrUX API
+  GH->>GH: build image from the PR
+  GH->>AB: abctl local install, load image
+  GH->>AB: create custom source definition
+  AB->>C: spec
+  GH->>AB: create source, check, discover
+  AB->>C: check / discover
+  C->>API: real requests
+  GH->>AB: create connection to /dev/null, sync
+  AB->>C: read (no state)
+  C->>API: real requests
+  GH->>AB: sync again
+  AB->>C: read (with state)
+  GH->>GH: every stream has records; sync 2 emits fewer
+```
 
 ## Design decisions
 

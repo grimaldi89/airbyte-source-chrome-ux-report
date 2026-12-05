@@ -1,0 +1,32 @@
+name: Branch policy
+
+# main only accepts pull requests from the dev branch of this repository.
+#
+# This runs on pull_request_target, so GitHub always uses this file as it is on
+# the base branch: a pull request can't change or disable the check by editing
+# workflows. It doesn't check out or run any code from the pull request, which
+# keeps pull_request_target safe.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  branch-policy:
+    name: Branch policy (protected)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the source branch
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HEAD: ${{ github.event.pull_request.head.ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          echo "$HEAD -> $BASE"
+          if [ "$BASE" = "main" ] && { [ "$HEAD" != "dev" ] || [ "$SAME_REPO" != "true" ]; }; then
+            echo "::error::Pull requests into main must come from the dev branch of this repository. Open this pull request against dev instead."
+            exit 1
+          fi
+          echo "OK"

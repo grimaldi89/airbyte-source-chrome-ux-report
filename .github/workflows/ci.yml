@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +19,36 @@ env:
   SDM_IMAGE: airbyte/source-declarative-manifest:7.49.0
 
 jobs:
+  branch-policy:
+    name: Branch policy
+    runs-on: ubuntu-latest
+    # Superseded by branch-policy.yml (pull_request_target), which a pull
+    # request can't edit. Kept until that workflow is on main and required.
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Check the source branch
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          echo "$HEAD -> $BASE"
+          if [ "$BASE" = "main" ] && { [ "$HEAD" != "dev" ] || [ "$SAME_REPO" != "true" ]; }; then
+            echo "::error::Pull requests into main must come from the dev branch of this repository. Open this pull request against dev instead."
+            exit 1
+          fi
+
+  version-check:
+    name: Version check
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check the versioning rules
+        run: python3 .github/scripts/check_version.py "origin/${{ github.base_ref }}"
+
   unit-tests:
     name: Unit tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
@@ -103,9 +133,8 @@ jobs:
   live-tests:
     name: Live check and read against the CrUX API
     runs-on: ubuntu-latest
-    # Secrets aren't available to pull requests from forks, so this job only
-    # runs for branches of this repository. Set the CRUX_API_KEY repository
-    # secret to enable it.
+    # Secrets aren't available to pull requests from forks, so this job is
+    # skipped for them. Everywhere else it requires the CRUX_API_KEY secret.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     env:
       CRUX_API_KEY: ${{ secrets.CRUX_API_KEY }}
@@ -113,14 +142,15 @@ jobs:
       run:
         working-directory: ${{ env.CONNECTOR_DIR }}
     steps:
-      - uses: actions/checkout@v4
-        if: env.CRUX_API_KEY != ''
-      - name: Skip without an API key
-        if: env.CRUX_API_KEY == ''
+      - name: Require the CrUX API key
         working-directory: .
-        run: echo "::notice::CRUX_API_KEY secret is not set, skipping live tests."
+        run: |
+          if [ -z "$CRUX_API_KEY" ]; then
+            echo "::error::Set the CRUX_API_KEY repository secret (Settings > Secrets and variables > Actions) to run the live tests."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
       - name: Write config
-        if: env.CRUX_API_KEY != ''
         run: |
           mkdir -p secrets
           python3 - <<'EOF'
@@ -130,17 +160,14 @@ jobs:
           json.dump(config, open("secrets/config.json", "w"))
           EOF
       - name: check
-        if: env.CRUX_API_KEY != ''
         run: |
           ../.github/scripts/run_connector.sh check --config /secrets/config.json > check.jsonl
           python3 ../.github/scripts/check_output.py check check.jsonl
       - name: check with an invalid key fails
-        if: env.CRUX_API_KEY != ''
         run: |
           ../.github/scripts/run_connector.sh check --config /integration_tests/invalid_config.json > check_invalid.jsonl
           python3 ../.github/scripts/check_output.py check-fails check_invalid.jsonl
       - name: read
-        if: env.CRUX_API_KEY != ''
         run: |
           ../.github/scripts/run_connector.sh read --config /secrets/config.json \
             --catalog /integration_tests/configured_catalog.json > read.jsonl
