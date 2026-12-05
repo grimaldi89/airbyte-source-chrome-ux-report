@@ -80,11 +80,13 @@ Several pull requests into `dev` may each bump the version. The version that rea
 
 ## Releases
 
-Merging into `main` runs the [Release workflow](.github/workflows/release.yml). If the version in `metadata.yaml` has no `v<version>` tag yet, it:
+Merging into `main` runs the [Release workflow](.github/workflows/release.yml). It first runs the CI and E2E workflows on `main`, and stops if any of them fails. Then, if the version in `metadata.yaml` has no `v<version>` tag yet, it:
 
 1. builds the image for linux/amd64 and linux/arm64 and smoke-tests it with `spec`,
 2. pushes `ghcr.io/grimaldi89/source-chrome-ux-report:<version>` and `:latest`,
 3. creates the `v<version>` tag and a GitHub release with the changelog entry.
+
+E2E also runs on `main` every Monday, to catch changes in the CrUX API between releases.
 
 Published image tags are never overwritten. If the image tag already exists, only the git tag and release are created.
 

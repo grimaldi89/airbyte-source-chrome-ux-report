@@ -3,8 +3,10 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, dev]
+    branches: [dev]
   workflow_dispatch:
+  # On main, the Release workflow calls this before publishing anything.
+  workflow_call:
 
 permissions:
   contents: read
