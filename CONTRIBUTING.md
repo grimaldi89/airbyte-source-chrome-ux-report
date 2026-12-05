@@ -1,0 +1,121 @@
+# Contributing
+
+## Branches
+
+```mermaid
+gitGraph
+  commit id: "v0.1.0"
+  branch dev
+  checkout dev
+  branch feature/new-metric
+  checkout feature/new-metric
+  commit id: "add metric"
+  checkout dev
+  merge feature/new-metric id: "PR #1 (squash)"
+  branch fix/timeout
+  checkout fix/timeout
+  commit id: "fix"
+  checkout dev
+  merge fix/timeout id: "PR #2 (squash)"
+  checkout main
+  merge dev id: "PR #3: release v0.2.0" tag: "v0.2.0"
+```
+
+| Branch | What goes there | How |
+| :----- | :-------------- | :-- |
+| `main` | Released code. Every version bump that reaches `main` is published. | Pull request **from `dev` only**, merge commit. No direct pushes. |
+| `dev` | Integration branch for the next release. | Pull request from a `feature/*`, `fix/*` or `docs/*` branch, squash or merge. No direct pushes. |
+| `feature/*`, `fix/*`, `docs/*` | One change each. | Branch off `dev`, open a pull request into `dev`. |
+
+To work on a change:
+
+```bash
+git switch dev && git pull
+git switch -c feature/my-change
+# ... commit ...
+git push -u origin feature/my-change
+# open a pull request into dev
+```
+
+When `dev` is ready to release, open a pull request from `dev` into `main`.
+
+## Checks on every pull request
+
+Every pull request runs these checks, and they must pass before merging:
+
+| Check | What it does |
+| :---- | :----------- |
+| Branch policy | Pull requests into `main` must come from `dev`. |
+| Version check | Applies the versioning rules below. |
+| Unit tests (Python 3.10, 3.11, 3.12) | `pytest` with mocked HTTP. |
+| Spec, discover and metadata checks | Runs `spec` and `discover` in the declarative manifest base image, and checks that `metadata.yaml`, `manifest.yaml` and the changelog agree. |
+| Live check and read against the CrUX API | `check` and `read` against the real API with the `CRUX_API_KEY` secret. |
+| Secret scan | gitleaks over the full history. |
+| E2E (Airbyte) | Installs Airbyte on the runner with `abctl`, registers the image built from the pull request as a custom connector, and runs `check`, `discover` and two syncs from the real API, checking that every stream returns records and that the second sync is incremental. Takes about 15 minutes. |
+
+Pull requests from forks can't read repository secrets, so the live tests and E2E are skipped for them. They run when the change reaches `dev`, before it can go to `main`.
+
+The rules are stored in [`.github/rulesets/`](.github/rulesets/) and must be imported in the repository settings to be enforced. See [Setting up the repository](#setting-up-the-repository).
+
+## Versioning
+
+The connector version is `dockerImageTag` in [`metadata.yaml`](source-chrome-ux-report/metadata.yaml). It follows [semantic versioning](https://semver.org) the way Airbyte applies it to connectors: the version describes what changes **for the user of the connector**.
+
+| Bump | When | Examples |
+| :--- | :--- | :------- |
+| **MAJOR** `x.0.0` | A change that makes users act: reset data, edit their config, or update downstream queries. | Removing or renaming a stream or field; changing a primary key, cursor or field type; removing a config option or making an optional one required. |
+| **MINOR** `0.x.0` | New behavior that existing syncs keep working with. | A new stream, field, metric or optional config option. |
+| **PATCH** `0.0.x` | Fixes and internal changes without new behavior. | A bug fix, a better error message, a retry or rate-limit tweak, a CDK or base image upgrade. |
+| **None** | The image doesn't change. | Docs, tests, CI, README. |
+
+Rules the **Version check** enforces:
+
+1. Any change to `manifest.yaml`, `components.py` or `metadata.yaml` requires a version bump.
+2. The version never goes down, and a released version (git tag `v<version>`) is never reused.
+3. The newest row of the changelog in [`docs/integrations/sources/chrome-ux-report.md`](docs/integrations/sources/chrome-ux-report.md#changelog) is the current version.
+
+Choosing between MAJOR, MINOR and PATCH is up to the author and the reviewer. For a MAJOR version, also add a `releases.breakingChanges` entry to `metadata.yaml` with a message and an upgrade deadline, as Airbyte requires, and explain the migration in the docs.
+
+Several pull requests into `dev` may each bump the version. The version that reaches `main` is the one released.
+
+## Releases
+
+Merging into `main` runs the [Release workflow](.github/workflows/release.yml). If the version in `metadata.yaml` has no `v<version>` tag yet, it:
+
+1. builds the image for linux/amd64 and linux/arm64 and smoke-tests it with `spec`,
+2. pushes `ghcr.io/grimaldi89/source-chrome-ux-report:<version>` and `:latest`,
+3. creates the `v<version>` tag and a GitHub release with the changelog entry.
+
+Published image tags are never overwritten. If the image tag already exists, only the git tag and release are created.
+
+## Upgrading the CDK
+
+Change these together; the checks fail if they drift:
+
+- `connectorBuildOptions.baseImage` in `metadata.yaml`
+- `version` in `manifest.yaml`
+- `SDM_IMAGE` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and `BASE_IMAGE` in [`.github/workflows/e2e.yml`](.github/workflows/e2e.yml)
+
+A CDK upgrade is a PATCH bump unless it changes the connector's behavior.
+
+## Running the checks locally
+
+```bash
+# Unit tests
+cd source-chrome-ux-report/unit_tests && poetry install --no-root && poetry run pytest
+
+# Versioning rules against dev
+python3 .github/scripts/check_version.py origin/dev
+
+# spec / discover / check / read in the base image (from source-chrome-ux-report/)
+../.github/scripts/run_connector.sh spec
+```
+
+## Setting up the repository
+
+These settings live on GitHub and need a repository admin:
+
+1. **Secret:** Settings → Secrets and variables → Actions → New repository secret `CRUX_API_KEY`, with a Google Cloud API key restricted to the Chrome UX Report API.
+2. **Rulesets:** Settings → Rules → Rulesets → New ruleset → **Import a ruleset**, once with [`.github/rulesets/main.json`](.github/rulesets/main.json) and once with [`.github/rulesets/dev.json`](.github/rulesets/dev.json).
+3. **Default branch:** Settings → General → Default branch → `dev`, so new pull requests target `dev`.
+4. **Package access:** in the `source-chrome-ux-report` package settings, under Manage Actions access, give this repository the **Write** role so the Release workflow can push images.

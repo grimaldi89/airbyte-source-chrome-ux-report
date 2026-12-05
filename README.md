@@ -59,14 +59,18 @@ poetry run pytest
 
 ## Continuous integration
 
-Every pull request and every push to `main` runs [the CI workflow](.github/workflows/ci.yml):
+Changes go through pull requests into `dev`, and `dev` is released to `main`. Every pull request runs:
 
-| Job | What it checks |
-| :-- | :------------- |
+| Check | What it checks |
+| :---- | :------------- |
+| Branch policy, Version check | `main` only accepts `dev`; connector changes bump the version and add a changelog row |
 | Unit tests | `pytest` on Python 3.10, 3.11 and 3.12, with mocked HTTP |
 | Connector checks | `spec` and `discover` in the real base image; `metadata.yaml`, `manifest.yaml` and the changelog agree on versions |
-| Live tests | `check` with a valid and an invalid key, and a `read` against the real CrUX API. Runs only when the `CRUX_API_KEY` repository secret is set, and not for pull requests from forks |
+| Live tests | `check` with a valid and an invalid key, and a `read` against the real CrUX API |
+| E2E (Airbyte) | Installs Airbyte on the runner, registers the image built from the pull request, and runs `check`, `discover` and two syncs against the real CrUX API |
 | Secret scan | [gitleaks](https://github.com/gitleaks/gitleaks) over the full history |
+
+Merging a new version into `main` publishes the image and a GitHub release. See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch model, the versioning rules and the release process.
 
 To run the Docker checks locally, from `source-chrome-ux-report/`:
 

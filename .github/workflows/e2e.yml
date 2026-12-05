@@ -1,0 +1,107 @@
+name: E2E
+
+# Installs a real Airbyte (abctl, on a kind cluster) on the runner, registers
+# the connector image built from this commit as a custom source, and syncs
+# from the real CrUX API to the /dev/null destination. See
+# .github/scripts/airbyte_e2e.py for the steps.
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+  schedule:
+    # Mondays 06:00 UTC, after the weekly CrUX History update, to catch API changes.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE_IMAGE: docker.io/airbyte/source-declarative-manifest:7.49.0
+  IMAGE_REPOSITORY: ghcr.io/grimaldi89/source-chrome-ux-report
+  ABCTL_CLUSTER: airbyte-abctl
+
+jobs:
+  airbyte-e2e:
+    name: E2E (Airbyte)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CRUX_API_KEY: ${{ secrets.CRUX_API_KEY }}
+      IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+    steps:
+      - name: Skip pull requests from forks
+        if: env.IS_FORK_PR == 'true'
+        run: echo "::notice::Secrets aren't available to pull requests from forks. A maintainer runs E2E when the change reaches dev."
+
+      - name: Require the CrUX API key
+        if: env.IS_FORK_PR != 'true' && env.CRUX_API_KEY == ''
+        run: |
+          echo "::error::Set the CRUX_API_KEY repository secret (Settings > Secrets and variables > Actions) to run E2E."
+          exit 1
+
+      - uses: actions/checkout@v4
+        if: env.IS_FORK_PR != 'true'
+
+      - name: Build the connector image
+        if: env.IS_FORK_PR != 'true'
+        run: |
+          tag="e2e-${GITHUB_SHA::12}"
+          echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+          docker build -f .github/docker/Dockerfile \
+            --build-arg BASE_IMAGE="$BASE_IMAGE" \
+            --build-arg CONNECTOR_VERSION="$tag" \
+            -t "$IMAGE_REPOSITORY:$tag" source-chrome-ux-report
+          docker run --rm "$IMAGE_REPOSITORY:$tag" spec | grep -q '"type":"SPEC"'
+
+      - name: Install Airbyte
+        if: env.IS_FORK_PR != 'true'
+        run: |
+          curl -LsfS https://get.airbyte.com | bash -
+          abctl version
+          abctl local install --low-resource-mode --no-browser
+
+      - name: Load the connector image into the cluster
+        if: env.IS_FORK_PR != 'true'
+        run: |
+          docker save "$IMAGE_REPOSITORY:$IMAGE_TAG" \
+            | docker exec -i "$ABCTL_CLUSTER-control-plane" ctr --namespace=k8s.io images import -
+          docker exec "$ABCTL_CLUSTER-control-plane" crictl images | grep source-chrome-ux-report
+
+      - name: Get Airbyte credentials
+        if: env.IS_FORK_PR != 'true'
+        run: |
+          creds=$(abctl local credentials | sed 's/\x1b\[[0-9;]*m//g')
+          client_id=$(echo "$creds" | grep -i 'client-id' | awk '{print $NF}')
+          client_secret=$(echo "$creds" | grep -i 'client-secret' | awk '{print $NF}')
+          test -n "$client_id" && test -n "$client_secret"
+          echo "::add-mask::$client_secret"
+          echo "AIRBYTE_CLIENT_ID=$client_id" >> "$GITHUB_ENV"
+          echo "AIRBYTE_CLIENT_SECRET=$client_secret" >> "$GITHUB_ENV"
+
+      - name: Run the E2E test
+        if: env.IS_FORK_PR != 'true'
+        run: python3 .github/scripts/airbyte_e2e.py
+
+      - name: Collect cluster diagnostics
+        if: failure() && env.IS_FORK_PR != 'true'
+        run: |
+          export KUBECONFIG=~/.airbyte/abctl/abctl.kubeconfig
+          mkdir -p diagnostics
+          kubectl get pods -A -o wide > diagnostics/pods.txt 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > diagnostics/events.txt 2>&1 || true
+          for pod in $(kubectl get pods -n airbyte-abctl -o name 2>/dev/null); do
+            kubectl logs -n airbyte-abctl "$pod" --all-containers --tail=500 > "diagnostics/$(basename "$pod").log" 2>&1 || true
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: failure() && env.IS_FORK_PR != 'true'
+        with:
+          name: airbyte-diagnostics
+          path: diagnostics/
+          retention-days: 7
