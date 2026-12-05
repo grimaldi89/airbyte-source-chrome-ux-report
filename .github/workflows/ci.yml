@@ -1,9 +1,9 @@
 name: CI
 
 on:
+  # Runs on pull requests only: the dev ruleset requires branches to be up to
+  # date, so what a pull request tests is exactly what lands on dev.
   pull_request:
-  push:
-    branches: [dev]
   workflow_dispatch:
   # On main, the Release workflow calls this before publishing anything.
   workflow_call:

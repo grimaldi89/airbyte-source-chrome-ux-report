@@ -24,7 +24,7 @@ gitGraph
 | Branch | What goes there | How |
 | :----- | :-------------- | :-- |
 | `main` | Released code. Every version bump that reaches `main` is published. | Pull request **from `dev` only**, merge commit. No direct pushes. |
-| `dev` | Integration branch for the next release. | Pull request from a `feature/*`, `fix/*` or `docs/*` branch, squash or merge. No direct pushes. |
+| `dev` | Integration branch for the next release. | Pull request from a `feature/*`, `fix/*` or `docs/*` branch, squash or merge. No direct pushes. The branch must be up to date with `dev`: if `dev` moved, click **Update branch** and the checks run again. |
 | `feature/*`, `fix/*`, `docs/*` | One change each. | Branch off `dev`, open a pull request into `dev`. |
 
 To work on a change:
@@ -41,7 +41,7 @@ When `dev` is ready to release, open a pull request from `dev` into `main`.
 
 ## Checks on every pull request
 
-Every pull request runs these checks, and they must pass before merging:
+Every pull request runs these checks, and they must pass before merging. They run on pull requests only, not again after merging: because pull requests into `dev` must be up to date, the tested code is exactly what lands. On `main`, the Release workflow runs them before publishing.
 
 | Check | What it does |
 | :---- | :----------- |
