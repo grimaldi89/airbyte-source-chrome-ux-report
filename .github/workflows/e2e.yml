@@ -8,10 +8,14 @@ name: E2E
 on:
   pull_request:
   push:
-    branches: [main, dev]
+    branches: [dev]
   workflow_dispatch:
+  # On main, the Release workflow calls this before publishing anything.
+  workflow_call:
   schedule:
-    # Mondays 06:00 UTC, after the weekly CrUX History update, to catch API changes.
+    # Mondays 06:00 UTC, after the weekly CrUX History update, to catch API
+    # changes. Scheduled runs start on the default branch (dev), so the
+    # checkout below tests main, the released code.
     - cron: "0 6 * * 1"
 
 permissions:
@@ -48,6 +52,8 @@ jobs:
 
       - uses: actions/checkout@v4
         if: env.IS_FORK_PR != 'true'
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'main' || '' }}
 
       - name: Build the connector image
         if: env.IS_FORK_PR != 'true'
