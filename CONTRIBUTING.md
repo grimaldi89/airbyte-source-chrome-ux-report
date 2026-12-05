@@ -45,7 +45,7 @@ Every pull request runs these checks, and they must pass before merging. They ru
 
 | Check | What it does |
 | :---- | :----------- |
-| Branch policy (protected) | Pull requests into `main` must come from `dev`. Runs on `pull_request_target`, so it always uses the workflow from `main` and a pull request can't edit it away. |
+| Branch policy (protected) | Pull requests into `main` must come from `dev`. A commit status set by [`branch-policy.yml`](.github/workflows/branch-policy.yml), which runs on `workflow_run` from the default branch's copy of the file, so a pull request can't edit it away. Forks can't set the status either: their token is read-only. |
 | Version check | Applies the versioning rules below. |
 | Unit tests (Python 3.10, 3.11, 3.12) | `pytest` with mocked HTTP. |
 | Spec, discover and metadata checks | Runs `spec` and `discover` in the declarative manifest base image, and checks that `metadata.yaml`, `manifest.yaml` and the changelog agree. |
