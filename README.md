@@ -17,6 +17,8 @@ It reads the [CrUX API](https://developer.chrome.com/docs/crux/api) for the late
 
 All streams support Full Refresh and Incremental sync.
 
+You can also define **custom reports**: extra streams, each with its own origins or URLs, form factors, metrics, and report type (`latest` or `history`). See [Custom reports](docs/integrations/sources/chrome-ux-report.md#custom-reports).
+
 ## Requirements
 
 - A Google Cloud project with the **Chrome UX Report API** enabled, and an [API key](https://developer.chrome.com/docs/crux/api#crux-api-key) for it. The API is free.
@@ -29,7 +31,17 @@ All streams support Full Refresh and Incremental sync.
 | [`source-chrome-ux-report/`](source-chrome-ux-report/) | The connector: a low-code `manifest.yaml`, a custom record extractor in `components.py`, metadata and tests |
 | [`docs/integrations/sources/chrome-ux-report.md`](docs/integrations/sources/chrome-ux-report.md) | User documentation: setup, configuration fields, record schema, SQL to replicate the Search Console report, limitations |
 
-## Quick start
+## Docker image
+
+A prebuilt image (linux/amd64) is published to the GitHub Container Registry:
+
+```bash
+docker pull ghcr.io/grimaldi89/source-chrome-ux-report:0.0.1
+```
+
+To use it in a self-managed Airbyte instance, add it as a custom Docker connector (**Settings → Sources → New connector → Add a new Docker connector**) with the image `ghcr.io/grimaldi89/source-chrome-ux-report` and the tag `0.0.1`.
+
+## Local development
 
 The connector runs on the `airbyte/source-declarative-manifest` image, so you only need Docker. Create `source-chrome-ux-report/secrets/config.json` from [`sample_config.json`](source-chrome-ux-report/integration_tests/sample_config.json) with your API key; `secrets/` is git-ignored. Then follow [Local development](source-chrome-ux-report/README.md#local-development) to run `spec`, `check`, `discover` and `read`.
 

@@ -363,6 +363,28 @@ def test_origin_history_requests_40_periods_and_explodes_them(requests_mock):
     assert all(r.record.data["form_factor"] == "PHONE" for r in output.records)
 
 
+def test_history_skips_metrics_the_history_api_does_not_support(requests_mock):
+    requests_mock.post(HISTORY_URL, json=_echo_history_key)
+    config = {
+        **CONFIG,
+        "form_factors": ["PHONE"],
+        "metrics": ["largest_contentful_paint", "experimental_largest_contentful_paint_with_softnavs", "cumulative_layout_shift"],
+    }
+
+    _read("origin_history", config)
+
+    assert [r.json()["metrics"] for r in requests_mock.request_history] == [["largest_contentful_paint", "cumulative_layout_shift"]]
+
+
+def test_history_requests_all_metrics_when_only_unsupported_ones_are_selected(requests_mock):
+    requests_mock.post(HISTORY_URL, json=_echo_history_key)
+    config = {**CONFIG, "form_factors": ["PHONE"], "metrics": ["experimental_navigation_types_with_softnavs"]}
+
+    _read("origin_history", config)
+
+    assert ["metrics" in r.json() for r in requests_mock.request_history] == [False]
+
+
 def test_url_history(requests_mock):
     requests_mock.post(HISTORY_URL, json=_echo_history_key)
     config = {**CONFIG, "form_factors": ["ALL_FORM_FACTORS"]}
@@ -509,3 +531,110 @@ def test_incremental_daily_emits_new_collection_period(requests_mock):
         StateBuilder().with_stream_state("origin_records", state).build(),
     )
     assert [r.record.data["collection_period_last_date"] for r in second.records] == ["2026-10-29"]
+
+
+# --------------------------------------------------------------------------------------
+# Manifest: custom reports
+# --------------------------------------------------------------------------------------
+
+CUSTOM_REPORTS_CONFIG = {
+    "api_key": "test-key",
+    "custom_reports": [
+        {
+            "name": "mobile_product_pages",
+            "report_type": "latest",
+            "aggregation": "url",
+            "targets": ["https://example.com/p/1", "https://example.com/p/2"],
+            "form_factors": ["PHONE"],
+            "metrics": ["largest_contentful_paint", "interaction_to_next_paint", "cumulative_layout_shift"],
+        },
+        {
+            "name": "site_trend",
+            "report_type": "history",
+            "aggregation": "origin",
+            "targets": ["https://example.com"],
+            "form_factors": ["DESKTOP"],
+            "metrics": ["largest_contentful_paint", "experimental_largest_contentful_paint_with_softnavs"],
+            "collection_period_count": 12,
+        },
+        {"name": "all_defaults", "report_type": "history", "aggregation": "url", "targets": ["https://example.com/"]},
+    ],
+}
+
+
+def test_custom_reports_are_discovered_as_streams():
+    catalog = _source(CUSTOM_REPORTS_CONFIG).discover(logger=__import__("logging").getLogger("airbyte"), config=CUSTOM_REPORTS_CONFIG)
+
+    streams = {s.name: s for s in catalog.streams}
+    assert {"mobile_product_pages", "site_trend", "all_defaults"} <= set(streams)
+    assert {"origin_records", "url_records", "origin_history", "url_history"} <= set(streams)
+    assert streams["mobile_product_pages"].source_defined_primary_key == [["url"], ["form_factor"], ["collection_period_last_date"]]
+    assert streams["site_trend"].source_defined_primary_key == [["origin"], ["form_factor"], ["collection_period_last_date"]]
+    assert SyncMode.incremental in streams["site_trend"].supported_sync_modes
+    assert "core_web_vitals_status" in streams["site_trend"].json_schema["properties"]
+
+
+def test_no_custom_reports_means_only_builtin_streams():
+    catalog = _source(CONFIG).discover(logger=__import__("logging").getLogger("airbyte"), config=CONFIG)
+
+    assert {s.name for s in catalog.streams} == {"origin_records", "url_records", "origin_history", "url_history"}
+
+
+def test_custom_latest_report_by_url(requests_mock):
+    requests_mock.post(DAILY_URL, json=_echo_key)
+
+    output = _read("mobile_product_pages", CUSTOM_REPORTS_CONFIG)
+
+    metrics = ["largest_contentful_paint", "interaction_to_next_paint", "cumulative_layout_shift"]
+    assert sorted((r.json() for r in requests_mock.request_history), key=lambda b: b["url"]) == [
+        {"url": "https://example.com/p/1", "formFactor": "PHONE", "metrics": metrics},
+        {"url": "https://example.com/p/2", "formFactor": "PHONE", "metrics": metrics},
+    ]
+    assert sorted((r.record.data["url"], r.record.data["form_factor"]) for r in output.records) == [
+        ("https://example.com/p/1", "PHONE"),
+        ("https://example.com/p/2", "PHONE"),
+    ]
+    assert not output.errors
+
+
+def test_custom_history_report_by_origin(requests_mock):
+    requests_mock.post(HISTORY_URL, json=_echo_history_key)
+
+    output = _read("site_trend", CUSTOM_REPORTS_CONFIG)
+
+    # the soft navigation metric is dropped: the History API does not support it
+    assert [r.json() for r in requests_mock.request_history] == [
+        {"origin": "https://example.com", "formFactor": "DESKTOP", "metrics": ["largest_contentful_paint"], "collectionPeriodCount": 12}
+    ]
+    assert [r.record.data["collection_period_last_date"] for r in output.records] == ["2026-10-10", "2026-10-17", "2026-10-24"]
+    assert all(r.record.data["origin"] == "https://example.com" for r in output.records)
+
+
+def test_custom_report_defaults(requests_mock):
+    requests_mock.post(HISTORY_URL, json=_echo_history_key)
+
+    output = _read("all_defaults", CUSTOM_REPORTS_CONFIG)
+
+    bodies = sorted((r.json() for r in requests_mock.request_history), key=lambda b: b.get("formFactor", ""))
+    assert bodies == [
+        {"url": "https://example.com/", "collectionPeriodCount": 40},
+        {"url": "https://example.com/", "formFactor": "DESKTOP", "collectionPeriodCount": 40},
+        {"url": "https://example.com/", "formFactor": "PHONE", "collectionPeriodCount": 40},
+        {"url": "https://example.com/", "formFactor": "TABLET", "collectionPeriodCount": 40},
+    ]
+    assert len(output.records) == 12
+
+
+def test_check_uses_custom_reports_when_no_top_level_targets(requests_mock):
+    requests_mock.post(
+        DAILY_URL,
+        status_code=400,
+        json={"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}},
+    )
+    requests_mock.post(
+        HISTORY_URL, status_code=400, json={"error": {"code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT"}}
+    )
+
+    status = _source(CUSTOM_REPORTS_CONFIG).check(logger=__import__("logging").getLogger("airbyte"), config=CUSTOM_REPORTS_CONFIG)
+
+    assert status.status == Status.FAILED

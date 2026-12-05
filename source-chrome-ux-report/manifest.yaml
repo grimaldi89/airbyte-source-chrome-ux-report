@@ -12,6 +12,10 @@ check:
   stream_names:
     - origin_records
     - url_records
+  dynamic_streams_check_configs:
+    - type: DynamicStreamCheckConfig
+      dynamic_stream_name: custom_reports
+      stream_count: 1
 
 api_budget:
   type: HTTPAPIBudget
@@ -142,7 +146,14 @@ definitions:
         formFactor: >-
           {{ stream_partition['form_factor'] if stream_partition['form_factor']
           != 'ALL_FORM_FACTORS' else '' }}
-        metrics: "{{ config.get('metrics') or '' }}"
+        # The History API does not support the soft navigation metrics.
+        metrics: >-
+          {{ (config.get('metrics') or []) | reject('in',
+          ['experimental_largest_contentful_paint_with_softnavs',
+          'experimental_interaction_to_next_paint_with_softnavs',
+          'experimental_cumulative_layout_shift_with_softnavs',
+          'experimental_first_contentful_paint_with_softnavs',
+          'experimental_navigation_types_with_softnavs']) | list or '' }}
         collectionPeriodCount: "{{ 40 }}"
 
   streams:
@@ -238,6 +249,144 @@ definitions:
         schema:
           $ref: "#/schemas/url_record"
 
+dynamic_streams:
+  - type: DynamicDeclarativeStream
+    name: custom_reports
+    stream_template:
+      type: DeclarativeStream
+      name: custom_report
+      primary_key:
+        - origin
+        - form_factor
+        - collection_period_last_date
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/base_requester"
+          url: https://chromeuxreport.googleapis.com/v1/records:queryRecord
+          request_body:
+            type: RequestBodyJsonObject
+            value:
+              formFactor: >-
+                {{ stream_partition['form_factor'] if
+                stream_partition['form_factor'] != 'ALL_FORM_FACTORS' else '' }}
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        partition_router:
+          - type: ListPartitionRouter
+            values: []
+            cursor_field: origin
+            request_option:
+              type: RequestOption
+              inject_into: body_json
+              field_name: origin
+          - type: ListPartitionRouter
+            values:
+              - ALL_FORM_FACTORS
+              - PHONE
+              - DESKTOP
+              - TABLET
+            cursor_field: form_factor
+      incremental_sync:
+        $ref: "#/definitions/incremental_sync"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/custom_report_record"
+    components_resolver:
+      type: ConfigComponentsResolver
+      stream_config:
+        type: StreamConfig
+        configs_pointer:
+          - custom_reports
+      components_mapping:
+        - type: ComponentMappingDefinition
+          field_path:
+            - name
+          value: "{{ components_values['name'] }}"
+        # Aggregation level: "origin" or "url". It names the request field, the
+        # partition and the first primary key field.
+        - type: ComponentMappingDefinition
+          field_path:
+            - primary_key
+            - "0"
+          value: "{{ components_values.get('aggregation', 'origin') }}"
+        - type: ComponentMappingDefinition
+          field_path:
+            - retriever
+            - partition_router
+            - "0"
+            - cursor_field
+          value: "{{ components_values.get('aggregation', 'origin') }}"
+        - type: ComponentMappingDefinition
+          field_path:
+            - retriever
+            - partition_router
+            - "0"
+            - request_option
+            - field_name
+          value: "{{ components_values.get('aggregation', 'origin') }}"
+        - type: ComponentMappingDefinition
+          field_path:
+            - retriever
+            - partition_router
+            - "0"
+            - values
+          value: "{{ components_values.get('targets') or [] }}"
+        - type: ComponentMappingDefinition
+          field_path:
+            - retriever
+            - partition_router
+            - "1"
+            - values
+          value: "{{ components_values['form_factors'] }}"
+          condition: "{{ components_values.get('form_factors') }}"
+        # Report type: "latest" uses the CrUX API, "history" the CrUX History API.
+        - type: ComponentMappingDefinition
+          field_path:
+            - retriever
+            - requester
+            - url
+          value: https://chromeuxreport.googleapis.com/v1/records:queryHistoryRecord
+          condition: "{{ components_values.get('report_type') == 'history' }}"
+        - type: ComponentMappingDefinition
+          field_path:
+            - retriever
+            - requester
+            - request_body
+            - value
+            - collectionPeriodCount
+          value: "{{ components_values.get('collection_period_count') or 40 }}"
+          create_or_update: true
+          condition: "{{ components_values.get('report_type') == 'history' }}"
+        - type: ComponentMappingDefinition
+          field_path:
+            - retriever
+            - requester
+            - request_body
+            - value
+            - metrics
+          value: "{{ components_values['metrics'] }}"
+          create_or_update: true
+          condition: >-
+            {{ components_values.get('report_type') != 'history' and
+            components_values.get('metrics') }}
+        # The History API does not support the soft navigation metrics.
+        - type: ComponentMappingDefinition
+          field_path:
+            - retriever
+            - requester
+            - request_body
+            - value
+            - metrics
+          value: >-
+            {{ components_values['metrics'] | reject('in', ['experimental_largest_contentful_paint_with_softnavs', 'experimental_interaction_to_next_paint_with_softnavs', 'experimental_cumulative_layout_shift_with_softnavs', 'experimental_first_contentful_paint_with_softnavs', 'experimental_navigation_types_with_softnavs']) | list }}
+          create_or_update: true
+          condition: >-
+            {{ components_values.get('report_type') == 'history' and
+            (components_values.get('metrics') or []) | reject('in', ['experimental_largest_contentful_paint_with_softnavs', 'experimental_interaction_to_next_paint_with_softnavs', 'experimental_cumulative_layout_shift_with_softnavs', 'experimental_first_contentful_paint_with_softnavs', 'experimental_navigation_types_with_softnavs']) |
+            list }}
+
 streams:
   - $ref: "#/definitions/streams/origin_records"
   - $ref: "#/definitions/streams/url_records"
@@ -319,21 +468,160 @@ spec:
         type: array
         title: Metrics
         description: >-
-          Optional list of metrics to request, for example
+          Optional list of metrics to request. Leave empty to fetch every metric
+          available, which is the recommended setting. The Core Web Vitals are
           largest_contentful_paint, interaction_to_next_paint and
-          cumulative_layout_shift. Leave empty to fetch every metric available.
-          See the <a
-          href="https://developer.chrome.com/docs/crux/api#metrics">list of
-          supported metrics</a>. Some metrics are not available in the history
-          streams.
+          cumulative_layout_shift. Metrics ending in _with_softnavs are not
+          available in the history streams and are skipped there. See the <a
+          href="https://developer.chrome.com/docs/crux/api#metrics">CrUX API
+          documentation</a> for what each metric means.
         items:
           type: string
-        examples:
-          - - largest_contentful_paint
+          enum:
+            - largest_contentful_paint
             - interaction_to_next_paint
             - cumulative_layout_shift
+            - first_contentful_paint
+            - experimental_time_to_first_byte
+            - round_trip_time
+            - navigation_types
+            - largest_contentful_paint_resource_type
+            - largest_contentful_paint_image_time_to_first_byte
+            - largest_contentful_paint_image_resource_load_delay
+            - largest_contentful_paint_image_resource_load_duration
+            - largest_contentful_paint_image_element_render_delay
+            - experimental_largest_contentful_paint_with_softnavs
+            - experimental_interaction_to_next_paint_with_softnavs
+            - experimental_cumulative_layout_shift_with_softnavs
+            - experimental_first_contentful_paint_with_softnavs
+            - experimental_navigation_types_with_softnavs
+            - experimental_ad_count
+            - experimental_ad_density
+            - experimental_ad_cpu
+            - experimental_ad_kilobytes
+        uniqueItems: true
         default: []
         order: 4
+      custom_reports:
+        type: array
+        title: Custom Reports
+        description: >-
+          Additional reports, each one synced as its own stream. Use them to
+          track different sets of origins or pages with their own form factors
+          and metrics, for example one report per site section.
+        order: 5
+        items:
+          type: object
+          title: Custom Report
+          required:
+            - name
+            - report_type
+            - aggregation
+            - targets
+          properties:
+            name:
+              type: string
+              title: Name
+              description: >-
+                Name of the stream created for this report. Use lowercase
+                letters, numbers and underscores, and a name different from
+                the built-in streams.
+              pattern: ^[a-z][a-z0-9_]*$
+              examples:
+                - mobile_product_pages
+              order: 0
+            report_type:
+              type: string
+              title: Report Type
+              description: >-
+                latest returns the most recent 28-day aggregate and is updated
+                daily. history returns one record per weekly collection
+                period, up to 40 weeks back, and is updated weekly.
+              enum:
+                - latest
+                - history
+              default: latest
+              order: 1
+            aggregation:
+              type: string
+              title: Aggregation
+              description: >-
+                origin aggregates every page of a site. url reports on
+                individual pages.
+              enum:
+                - origin
+                - url
+              default: url
+              order: 2
+            targets:
+              type: array
+              title: Origins or URLs
+              description: >-
+                Origins (for example https://www.example.com) when Aggregation
+                is origin, or full page URLs when Aggregation is url.
+              items:
+                type: string
+                pattern: ^https?://\S+$
+              minItems: 1
+              order: 3
+            form_factors:
+              type: array
+              title: Form Factors
+              description: >-
+                Device classes to segment the report by. Leave empty to use
+                every option.
+              items:
+                type: string
+                enum:
+                  - ALL_FORM_FACTORS
+                  - PHONE
+                  - DESKTOP
+                  - TABLET
+              uniqueItems: true
+              order: 4
+            metrics:
+              type: array
+              title: Metrics
+              description: >-
+                Metrics to include. Leave empty to fetch every metric
+                available. Metrics ending in _with_softnavs are skipped in
+                history reports.
+              items:
+                type: string
+                enum:
+                  - largest_contentful_paint
+                  - interaction_to_next_paint
+                  - cumulative_layout_shift
+                  - first_contentful_paint
+                  - experimental_time_to_first_byte
+                  - round_trip_time
+                  - navigation_types
+                  - largest_contentful_paint_resource_type
+                  - largest_contentful_paint_image_time_to_first_byte
+                  - largest_contentful_paint_image_resource_load_delay
+                  - largest_contentful_paint_image_resource_load_duration
+                  - largest_contentful_paint_image_element_render_delay
+                  - experimental_largest_contentful_paint_with_softnavs
+                  - experimental_interaction_to_next_paint_with_softnavs
+                  - experimental_cumulative_layout_shift_with_softnavs
+                  - experimental_first_contentful_paint_with_softnavs
+                  - experimental_navigation_types_with_softnavs
+                  - experimental_ad_count
+                  - experimental_ad_density
+                  - experimental_ad_cpu
+                  - experimental_ad_kilobytes
+              uniqueItems: true
+              order: 5
+            collection_period_count:
+              type: integer
+              title: Weeks of History
+              description: >-
+                Number of weekly collection periods to fetch. Only used when
+                Report Type is history.
+              minimum: 1
+              maximum: 40
+              default: 40
+              order: 6
     additionalProperties: true
 
 metadata:
@@ -589,6 +877,122 @@ schemas:
       url:
         type: string
         description: Normalized page URL the metrics are aggregated for.
+      form_factor:
+        type: string
+        description: >-
+          Device class of the record (PHONE, DESKTOP, TABLET) or
+          ALL_FORM_FACTORS when aggregated over every device class.
+      collection_period_first_date:
+        type:
+          - string
+          - "null"
+        format: date
+        description: First day of the 28-day collection period.
+      collection_period_last_date:
+        type: string
+        format: date
+        description: Last day of the 28-day collection period.
+      url_normalization_details:
+        type:
+          - object
+          - "null"
+        description: >-
+          Present when the requested URL was normalized (for example by
+          stripping query parameters) before the lookup.
+        additionalProperties: true
+        properties:
+          originalUrl:
+            type:
+              - string
+              - "null"
+            description: URL as requested.
+          normalizedUrl:
+            type:
+              - string
+              - "null"
+            description: URL that was looked up.
+      lcp_p75:
+        type:
+          - number
+          - "null"
+        description: >-
+          75th percentile of Largest Contentful Paint, in milliseconds.
+      lcp_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Rating of lcp_p75 - good up to 2500, needs_improvement up to 4000, poor above.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      inp_p75:
+        type:
+          - number
+          - "null"
+        description: >-
+          75th percentile of Interaction to Next Paint, in milliseconds.
+      inp_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Rating of inp_p75 - good up to 200, needs_improvement up to 500, poor above.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      cls_p75:
+        type:
+          - number
+          - "null"
+        description: >-
+          75th percentile of Cumulative Layout Shift, unitless.
+      cls_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Rating of cls_p75 - good up to 0.1, needs_improvement up to 0.25, poor above.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      core_web_vitals_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Worst status among LCP, INP and CLS, ignoring the ones without data. This is how the Search Console Core Web Vitals report rates a URL.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      metrics:
+        $ref: "#/schemas/metrics"
+  custom_report_record:
+    type: object
+    $schema: http://json-schema.org/draft-07/schema#
+    additionalProperties: true
+    required:
+      - form_factor
+      - collection_period_last_date
+    properties:
+      origin:
+        type:
+          - string
+          - "null"
+        description: Origin the metrics are aggregated for. Set in reports aggregated by origin.
+      url:
+        type:
+          - string
+          - "null"
+        description: Normalized page URL the metrics are aggregated for. Set in reports aggregated by url.
       form_factor:
         type: string
         description: >-

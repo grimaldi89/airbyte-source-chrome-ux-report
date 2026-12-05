@@ -17,10 +17,11 @@ The [Chrome UX Report](https://developer.chrome.com/docs/crux) is Google's publi
 3. For **Origins**, enter the origins to fetch site-wide metrics for. An origin is a scheme and a host without a path, for example `https://www.example.com`.
 4. For **Page URLs**, enter the individual pages to fetch page-level metrics for. This field is optional.
 5. For **Form Factors**, select the device classes to segment by. `ALL_FORM_FACTORS` returns the data aggregated over every device class.
-6. For **Metrics**, optionally list the metrics to fetch. Leave it empty to fetch every metric available.
-7. Click **Set up source**.
+6. For **Metrics**, optionally select the metrics to fetch. Leave it empty to fetch every metric available.
+7. For **Custom Reports**, optionally add reports that are synced as their own streams. See [Custom reports](#custom-reports).
+8. Click **Set up source**.
 
-Provide at least one origin or one page URL. Streams with no origins or URLs configured return no records.
+Provide at least one origin, one page URL, or one custom report. Streams with no origins or URLs configured return no records.
 
 ## Supported sync modes
 
@@ -93,6 +94,24 @@ The connector differs from the raw API responses in these ways:
 | LCP    | ≤ 2500 ms | ≤ 4000 ms           | > 4000 ms |
 | INP    | ≤ 200 ms  | ≤ 500 ms            | > 500 ms  |
 | CLS    | ≤ 0.1     | ≤ 0.25              | > 0.25    |
+
+### Custom reports
+
+The built-in streams share one list of origins, URLs, form factors, and metrics. Custom reports let you define more streams, each with its own settings. For example, you can create one report for the mobile experience of your product pages and another for the weekly trend of your whole site.
+
+Each custom report has these options:
+
+| Option          | Description |
+| :-------------- | :---------- |
+| Name            | Name of the stream. Use lowercase letters, numbers, and underscores, and a name different from the built-in streams. |
+| Report Type     | `latest` returns the most recent 28-day aggregate, like the `*_records` streams. `history` returns one record per weekly collection period, like the `*_history` streams. |
+| Aggregation     | `origin` aggregates every page of a site. `url` reports on individual pages. |
+| Origins or URLs | Origins when the aggregation is `origin`, or full page URLs when it's `url`. |
+| Form Factors    | Device classes to segment by. Leave empty to use every option. |
+| Metrics         | Metrics to include. Leave empty to fetch every metric available. |
+| Weeks of History | Number of weekly collection periods to fetch, from 1 to 40. Only used by `history` reports. |
+
+Custom report streams have the same record shape, primary key, and sync modes as the built-in streams. The CrUX API can only filter by origin or URL, form factor, and metric, so those are the filters a custom report offers.
 
 ### Choosing between the records and history streams
 
