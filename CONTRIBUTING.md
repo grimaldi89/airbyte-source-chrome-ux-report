@@ -45,7 +45,7 @@ Every pull request runs these checks, and they must pass before merging. They ru
 
 | Check | What it does |
 | :---- | :----------- |
-| Branch policy (protected) | Pull requests into `main` must come from `dev`. Runs on `pull_request_target`, so it always uses the workflow from `main` and a pull request can't edit it away. |
+| Branch policy (protected) | Pull requests into `main` must come from `dev`. A commit status set by [`branch-policy.yml`](.github/workflows/branch-policy.yml), which runs on `workflow_run` from the default branch's copy of the file, so a pull request can't edit it away. Forks can't set the status either: their token is read-only. |
 | Version check | Applies the versioning rules below. |
 | Unit tests (Python 3.10, 3.11, 3.12) | `pytest` with mocked HTTP. |
 | Spec, discover and metadata checks | Runs `spec` and `discover` in the declarative manifest base image, and checks that `metadata.yaml`, `manifest.yaml` and the changelog agree. |
@@ -98,7 +98,11 @@ Change these together; the checks fail if they drift:
 - `version` in `manifest.yaml`
 - `SDM_IMAGE` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and `BASE_IMAGE` in [`.github/workflows/e2e.yml`](.github/workflows/e2e.yml)
 
-A CDK upgrade is a PATCH bump unless it changes the connector's behavior.
+A CDK upgrade is a PATCH bump unless it changes the connector's behavior. Also update `airbyte-cdk` in `unit_tests/poetry.lock` to the same version (`poetry update airbyte-cdk`); Dependabot leaves it alone so the tests always run on the CDK the connector ships with.
+
+## Dependency updates
+
+[Dependabot](.github/dependabot.yml) opens grouped pull requests into `dev` every Monday for the GitHub Actions used by the workflows and for the unit test dependencies. They go through the same checks as any other pull request and don't need a version bump. Security alerts and security update pull requests are also enabled.
 
 ## Running the checks locally
 
@@ -117,7 +121,7 @@ python3 .github/scripts/check_version.py origin/dev
 
 These settings live on GitHub and need a repository admin:
 
-1. **Secret:** Settings → Secrets and variables → Actions → New repository secret `CRUX_API_KEY`, with a Google Cloud API key restricted to the Chrome UX Report API.
+1. **Secret:** Settings → Secrets and variables → Actions → New repository secret `CRUX_API_KEY`, with a Google Cloud API key restricted to the Chrome UX Report API. Add the same secret under Settings → Secrets and variables → **Dependabot**, since pull requests from Dependabot only read secrets from there.
 2. **Rulesets:** Settings → Rules → Rulesets → New ruleset → **Import a ruleset**, once with [`.github/rulesets/main.json`](.github/rulesets/main.json) and once with [`.github/rulesets/dev.json`](.github/rulesets/dev.json).
 3. **Default branch:** Settings → General → Default branch → `dev`, so new pull requests target `dev`.
 4. **Package access:** in the `source-chrome-ux-report` package settings, under Manage Actions access, give this repository the **Write** role so the Release workflow can push images.
