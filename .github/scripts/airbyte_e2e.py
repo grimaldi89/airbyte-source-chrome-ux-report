@@ -65,12 +65,12 @@ class Airbyte:
     def __init__(self):
         self.token = None
 
-    def _call(self, path, body, authenticated=True):
+    def _call(self, path, body, authenticated=True, method="POST"):
         request = urllib.request.Request(
             f"{AIRBYTE_URL}{path}",
-            data=json.dumps(body).encode(),
+            data=json.dumps(body).encode() if body is not None else None,
             headers={"Content-Type": "application/json", "Accept": "application/json"},
-            method="POST",
+            method=method,
         )
         if authenticated:
             request.add_header("Authorization", f"Bearer {self.token}")
@@ -79,7 +79,7 @@ class Airbyte:
                 text = response.read().decode()
                 return json.loads(text) if text else {}
         except urllib.error.HTTPError as error:
-            raise E2EFailure(f"POST {path} returned {error.code}: {error.read().decode()[:2000]}") from None
+            raise E2EFailure(f"{method} {path} returned {error.code}: {error.read().decode()[:2000]}") from None
 
     def login(self):
         for attempt in range(30):
@@ -100,15 +100,38 @@ class Airbyte:
                 time.sleep(10)
         raise E2EFailure("Could not get an Airbyte API token")
 
-    def api(self, path, body):
+    def _with_refresh(self, path, body, method):
         # Tokens are short-lived; refresh on 401 once.
         try:
-            return self._call(f"/api/v1/{path}", body)
+            return self._call(path, body, method=method)
         except E2EFailure as error:
             if " 401:" not in str(error):
                 raise
             self.login()
-            return self._call(f"/api/v1/{path}", body)
+            return self._call(path, body, method=method)
+
+    def api(self, path, body):
+        """Configuration API (the one the Airbyte UI uses)."""
+        return self._with_refresh(f"/api/v1/{path}", body, "POST")
+
+    def public_get(self, path):
+        """Public API."""
+        return self._with_refresh(f"/api/public/v1/{path}", None, "GET")
+
+    def workspace_id(self):
+        # workspaces/list needs instance admin rights in recent versions, so use
+        # the public API, falling back to the default organization's workspaces.
+        try:
+            workspaces = self.public_get("workspaces").get("data") or []
+            if workspaces:
+                return workspaces[0]["workspaceId"]
+        except E2EFailure as error:
+            print(f"  public API workspaces failed ({error}), trying the default organization")
+        response = self.api(
+            "workspaces/list_by_organization_id",
+            {"organizationId": "00000000-0000-0000-0000-000000000000", "pagination": {"pageSize": 10, "rowOffset": 0}},
+        )
+        return response["workspaces"][0]["workspaceId"]
 
 
 def job_logs(airbyte, job_id):
@@ -178,7 +201,7 @@ def main():
 
     step("Logging in to the Airbyte API")
     airbyte.login()
-    workspace_id = airbyte.api("workspaces/list", {})["workspaces"][0]["workspaceId"]
+    workspace_id = airbyte.workspace_id()
     print(f"  workspace {workspace_id}")
 
     step(f"Registering {os.environ['IMAGE_REPOSITORY']}:{os.environ['IMAGE_TAG']} as a custom source (runs spec)")
