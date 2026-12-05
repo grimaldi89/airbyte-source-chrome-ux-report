@@ -1,0 +1,6 @@
+{
+  "api_key": "invalid-api-key",
+  "origins": ["https://www.google.com"],
+  "urls": ["https://www.google.com/"],
+  "form_factors": ["PHONE"]
+}

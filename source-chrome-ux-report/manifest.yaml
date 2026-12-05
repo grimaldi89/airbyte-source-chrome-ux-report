@@ -1,0 +1,689 @@
+version: 7.49.0
+
+type: DeclarativeSource
+
+description: >-
+  Reads real-user Core Web Vitals and other page experience metrics from the
+  Chrome UX Report (CrUX) API and the CrUX History API, for a list of origins
+  and/or page URLs.
+
+check:
+  type: CheckStream
+  stream_names:
+    - origin_records
+    - url_records
+
+api_budget:
+  type: HTTPAPIBudget
+  # The CrUX API allows 150 queries per minute per Google Cloud project,
+  # shared between the daily and the history endpoints.
+  policies:
+    - type: MovingWindowCallRatePolicy
+      rates:
+        - limit: 140
+          interval: PT1M
+      matchers: []
+
+definitions:
+  base_requester:
+    type: HttpRequester
+    http_method: POST
+    authenticator:
+      type: ApiKeyAuthenticator
+      api_token: "{{ config['api_key'] }}"
+      inject_into:
+        type: RequestOption
+        inject_into: header
+        field_name: X-Goog-Api-Key
+    request_headers:
+      Accept: application/json
+    error_handler:
+      type: DefaultErrorHandler
+      backoff_strategies:
+        - type: ExponentialBackoffStrategy
+          factor: 5
+      response_filters:
+        - type: HttpResponseFilter
+          # The API answers 404 NOT_FOUND when Chrome has not collected enough
+          # data for the requested origin/URL and form factor. This is expected.
+          action: IGNORE
+          http_codes:
+            - 404
+          error_message: >-
+            No Chrome UX Report data found for this origin/URL and form factor
+            combination. Skipping.
+        - type: HttpResponseFilter
+          action: RATE_LIMITED
+          http_codes:
+            - 429
+        - type: HttpResponseFilter
+          action: FAIL
+          failure_type: config_error
+          http_codes:
+            - 401
+            - 403
+          error_message: >-
+            The Chrome UX Report API rejected the API key. Check that the key is
+            valid, that the "Chrome UX Report API" is enabled in its Google
+            Cloud project and that the key restrictions allow this API.
+        - type: HttpResponseFilter
+          action: FAIL
+          failure_type: config_error
+          http_codes:
+            - 400
+          error_message: >-
+            The Chrome UX Report API rejected the request ({{
+            response.get('error', {}).get('message', 'no details') }}) Check the
+            API key, the origins/URLs and the metric names in the source
+            configuration.
+
+  record_selector:
+    type: RecordSelector
+    extractor:
+      type: CustomRecordExtractor
+      class_name: source_declarative_manifest.components.CruxRecordExtractor
+
+  incremental_sync:
+    type: DatetimeBasedCursor
+    cursor_field: collection_period_last_date
+    datetime_format: "%Y-%m-%d"
+    cursor_datetime_formats:
+      - "%Y-%m-%d"
+    start_datetime:
+      type: MinMaxDatetime
+      datetime: "2017-01-01"
+      datetime_format: "%Y-%m-%d"
+    # The API has no date filters: it always returns the latest collection
+    # period(s). Records already synced are filtered out by the connector.
+    is_client_side_incremental: true
+
+  form_factor_partition_router:
+    type: ListPartitionRouter
+    values: >-
+      {{ config.get('form_factors') or ['ALL_FORM_FACTORS', 'PHONE', 'DESKTOP',
+      'TABLET'] }}
+    cursor_field: form_factor
+
+  origin_partition_router:
+    type: ListPartitionRouter
+    values: "{{ config.get('origins') or [] }}"
+    cursor_field: origin
+    request_option:
+      type: RequestOption
+      inject_into: body_json
+      field_name: origin
+
+  url_partition_router:
+    type: ListPartitionRouter
+    values: "{{ config.get('urls') or [] }}"
+    cursor_field: url
+    request_option:
+      type: RequestOption
+      inject_into: body_json
+      field_name: url
+
+  daily_requester:
+    $ref: "#/definitions/base_requester"
+    url: https://chromeuxreport.googleapis.com/v1/records:queryRecord
+    request_body:
+      type: RequestBodyJsonObject
+      value:
+        formFactor: >-
+          {{ stream_partition['form_factor'] if stream_partition['form_factor']
+          != 'ALL_FORM_FACTORS' else '' }}
+        metrics: "{{ config.get('metrics') or '' }}"
+
+  history_requester:
+    $ref: "#/definitions/base_requester"
+    url: https://chromeuxreport.googleapis.com/v1/records:queryHistoryRecord
+    request_body:
+      type: RequestBodyJsonObject
+      value:
+        formFactor: >-
+          {{ stream_partition['form_factor'] if stream_partition['form_factor']
+          != 'ALL_FORM_FACTORS' else '' }}
+        metrics: "{{ config.get('metrics') or '' }}"
+        collectionPeriodCount: "{{ 40 }}"
+
+  streams:
+    origin_records:
+      type: DeclarativeStream
+      name: origin_records
+      primary_key:
+        - origin
+        - form_factor
+        - collection_period_last_date
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/daily_requester"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        partition_router:
+          - $ref: "#/definitions/origin_partition_router"
+          - $ref: "#/definitions/form_factor_partition_router"
+      incremental_sync:
+        $ref: "#/definitions/incremental_sync"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/origin_record"
+
+    url_records:
+      type: DeclarativeStream
+      name: url_records
+      primary_key:
+        - url
+        - form_factor
+        - collection_period_last_date
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/daily_requester"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        partition_router:
+          - $ref: "#/definitions/url_partition_router"
+          - $ref: "#/definitions/form_factor_partition_router"
+      incremental_sync:
+        $ref: "#/definitions/incremental_sync"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/url_record"
+
+    origin_history:
+      type: DeclarativeStream
+      name: origin_history
+      primary_key:
+        - origin
+        - form_factor
+        - collection_period_last_date
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/history_requester"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        partition_router:
+          - $ref: "#/definitions/origin_partition_router"
+          - $ref: "#/definitions/form_factor_partition_router"
+      incremental_sync:
+        $ref: "#/definitions/incremental_sync"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/origin_record"
+
+    url_history:
+      type: DeclarativeStream
+      name: url_history
+      primary_key:
+        - url
+        - form_factor
+        - collection_period_last_date
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/history_requester"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        partition_router:
+          - $ref: "#/definitions/url_partition_router"
+          - $ref: "#/definitions/form_factor_partition_router"
+      incremental_sync:
+        $ref: "#/definitions/incremental_sync"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/url_record"
+
+streams:
+  - $ref: "#/definitions/streams/origin_records"
+  - $ref: "#/definitions/streams/url_records"
+  - $ref: "#/definitions/streams/origin_history"
+  - $ref: "#/definitions/streams/url_history"
+
+spec:
+  type: Spec
+  documentation_url: https://docs.airbyte.com/integrations/sources/chrome-ux-report
+  connection_specification:
+    $schema: http://json-schema.org/draft-07/schema#
+    title: Chrome UX Report (CrUX) Spec
+    type: object
+    required:
+      - api_key
+    properties:
+      api_key:
+        type: string
+        title: API Key
+        description: >-
+          Google Cloud API key with access to the Chrome UX Report API. See the
+          <a
+          href="https://developer.chrome.com/docs/crux/api#crux-api-key">CrUX
+          API documentation</a> for how to create one.
+        airbyte_secret: true
+        order: 0
+      origins:
+        type: array
+        title: Origins
+        description: >-
+          Origins (scheme + host, without path) to fetch aggregated,
+          site-wide metrics for. Used by the origin_records and origin_history
+          streams. At least one origin or URL must be provided.
+        items:
+          type: string
+          pattern: ^https?://[^/\s]+/?$
+        examples:
+          - - https://www.example.com
+            - https://shop.example.com
+        default: []
+        order: 1
+      urls:
+        type: array
+        title: Page URLs
+        description: >-
+          Individual page URLs to fetch page-level metrics for. Used by the
+          url_records and url_history streams. Only popular, publicly
+          discoverable pages have data in CrUX.
+        items:
+          type: string
+          pattern: ^https?://\S+$
+        examples:
+          - - https://www.example.com/
+            - https://www.example.com/pricing
+        default: []
+        order: 2
+      form_factors:
+        type: array
+        title: Form Factors
+        description: >-
+          Device classes to segment the data by. ALL_FORM_FACTORS returns the
+          data aggregated over every device class. One request is made per
+          origin/URL and form factor.
+        items:
+          type: string
+          enum:
+            - ALL_FORM_FACTORS
+            - PHONE
+            - DESKTOP
+            - TABLET
+        uniqueItems: true
+        default:
+          - ALL_FORM_FACTORS
+          - PHONE
+          - DESKTOP
+          - TABLET
+        order: 3
+      metrics:
+        type: array
+        title: Metrics
+        description: >-
+          Optional list of metrics to request, for example
+          largest_contentful_paint, interaction_to_next_paint and
+          cumulative_layout_shift. Leave empty to fetch every metric available.
+          See the <a
+          href="https://developer.chrome.com/docs/crux/api#metrics">list of
+          supported metrics</a>. Some metrics are not available in the history
+          streams.
+        items:
+          type: string
+        examples:
+          - - largest_contentful_paint
+            - interaction_to_next_paint
+            - cumulative_layout_shift
+        default: []
+        order: 4
+    additionalProperties: true
+
+metadata:
+  autoImportSchema:
+    origin_records: false
+    url_records: false
+    origin_history: false
+    url_history: false
+
+schemas:
+  histogram_metric:
+    type:
+      - object
+      - "null"
+    description: >-
+      A metric reported as a histogram with three bins (good, needs
+      improvement, poor) and percentiles.
+    additionalProperties: true
+    properties:
+      histogram:
+        type:
+          - array
+          - "null"
+        description: >-
+          Distribution of user experiences. Bins are ordered good, needs
+          improvement, poor.
+        items:
+          type:
+            - object
+            - "null"
+          additionalProperties: true
+          properties:
+            start:
+              type:
+                - number
+                - "null"
+              description: Inclusive lower bound of the bin.
+            end:
+              type:
+                - number
+                - "null"
+              description: Exclusive upper bound of the bin. Absent on the last bin.
+            density:
+              type:
+                - number
+                - "null"
+              description: Proportion of user experiences that fall in this bin.
+      percentiles:
+        type:
+          - object
+          - "null"
+        description: Percentile values of the metric.
+        additionalProperties: true
+        properties:
+          p75:
+            type:
+              - number
+              - "null"
+            description: 75th percentile of the metric.
+  fraction_metric:
+    type:
+      - object
+      - "null"
+    description: A metric reported as a breakdown of fractions that add up to 1.
+    additionalProperties: true
+    properties:
+      fractions:
+        type:
+          - object
+          - "null"
+        description: Fraction of page loads per label.
+        additionalProperties:
+          type:
+            - number
+            - "null"
+  metrics:
+    type:
+      - object
+      - "null"
+    description: >-
+      Metrics keyed by metric name. Metrics added to the API in the future are
+      passed through even when not listed here.
+    additionalProperties: true
+    properties:
+      largest_contentful_paint:
+        $ref: "#/schemas/histogram_metric"
+        description: Largest Contentful Paint (LCP), in milliseconds.
+      interaction_to_next_paint:
+        $ref: "#/schemas/histogram_metric"
+        description: Interaction to Next Paint (INP), in milliseconds.
+      cumulative_layout_shift:
+        $ref: "#/schemas/histogram_metric"
+        description: Cumulative Layout Shift (CLS), unitless.
+      first_contentful_paint:
+        $ref: "#/schemas/histogram_metric"
+        description: First Contentful Paint (FCP), in milliseconds.
+      experimental_time_to_first_byte:
+        $ref: "#/schemas/histogram_metric"
+        description: Time to First Byte (TTFB), in milliseconds.
+      round_trip_time:
+        $ref: "#/schemas/histogram_metric"
+        description: Network round trip time (RTT), in milliseconds.
+      largest_contentful_paint_image_time_to_first_byte:
+        $ref: "#/schemas/histogram_metric"
+        description: LCP image subpart - time to first byte, in milliseconds.
+      largest_contentful_paint_image_resource_load_delay:
+        $ref: "#/schemas/histogram_metric"
+        description: LCP image subpart - resource load delay, in milliseconds.
+      largest_contentful_paint_image_resource_load_duration:
+        $ref: "#/schemas/histogram_metric"
+        description: LCP image subpart - resource load duration, in milliseconds.
+      largest_contentful_paint_image_element_render_delay:
+        $ref: "#/schemas/histogram_metric"
+        description: LCP image subpart - element render delay, in milliseconds.
+      experimental_largest_contentful_paint_with_softnavs:
+        $ref: "#/schemas/histogram_metric"
+        description: LCP including soft navigations, in milliseconds.
+      experimental_interaction_to_next_paint_with_softnavs:
+        $ref: "#/schemas/histogram_metric"
+        description: INP including soft navigations, in milliseconds.
+      experimental_cumulative_layout_shift_with_softnavs:
+        $ref: "#/schemas/histogram_metric"
+        description: CLS including soft navigations, unitless.
+      experimental_first_contentful_paint_with_softnavs:
+        $ref: "#/schemas/histogram_metric"
+        description: FCP including soft navigations, in milliseconds.
+      experimental_ad_count:
+        $ref: "#/schemas/histogram_metric"
+        description: Number of ads on the page (p75 only).
+      experimental_ad_density:
+        $ref: "#/schemas/histogram_metric"
+        description: Share of the page covered by ads (p75 only).
+      experimental_ad_cpu:
+        $ref: "#/schemas/histogram_metric"
+        description: CPU time used by ads, in milliseconds (p75 only).
+      experimental_ad_kilobytes:
+        $ref: "#/schemas/histogram_metric"
+        description: Network bytes used by ads, in kilobytes (p75 only).
+      navigation_types:
+        $ref: "#/schemas/fraction_metric"
+        description: Breakdown of page loads by navigation type.
+      experimental_navigation_types_with_softnavs:
+        $ref: "#/schemas/fraction_metric"
+        description: Breakdown of page loads by navigation type, including soft navigations.
+      form_factors:
+        $ref: "#/schemas/fraction_metric"
+        description: >-
+          Breakdown of page loads by form factor. Only present for
+          ALL_FORM_FACTORS records.
+      largest_contentful_paint_resource_type:
+        $ref: "#/schemas/fraction_metric"
+        description: Breakdown of page loads by the type of the LCP resource (text or image).
+  origin_record:
+    type: object
+    $schema: http://json-schema.org/draft-07/schema#
+    additionalProperties: true
+    required:
+      - origin
+      - form_factor
+      - collection_period_last_date
+    properties:
+      origin:
+        type: string
+        description: Origin the metrics are aggregated for.
+      form_factor:
+        type: string
+        description: >-
+          Device class of the record (PHONE, DESKTOP, TABLET) or
+          ALL_FORM_FACTORS when aggregated over every device class.
+      collection_period_first_date:
+        type:
+          - string
+          - "null"
+        format: date
+        description: First day of the 28-day collection period.
+      collection_period_last_date:
+        type: string
+        format: date
+        description: Last day of the 28-day collection period.
+      lcp_p75:
+        type:
+          - number
+          - "null"
+        description: >-
+          75th percentile of Largest Contentful Paint, in milliseconds.
+      lcp_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Rating of lcp_p75 - good up to 2500, needs_improvement up to 4000, poor above.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      inp_p75:
+        type:
+          - number
+          - "null"
+        description: >-
+          75th percentile of Interaction to Next Paint, in milliseconds.
+      inp_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Rating of inp_p75 - good up to 200, needs_improvement up to 500, poor above.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      cls_p75:
+        type:
+          - number
+          - "null"
+        description: >-
+          75th percentile of Cumulative Layout Shift, unitless.
+      cls_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Rating of cls_p75 - good up to 0.1, needs_improvement up to 0.25, poor above.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      core_web_vitals_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Worst status among LCP, INP and CLS, ignoring the ones without data. This is how the Search Console Core Web Vitals report rates a URL.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      metrics:
+        $ref: "#/schemas/metrics"
+  url_record:
+    type: object
+    $schema: http://json-schema.org/draft-07/schema#
+    additionalProperties: true
+    required:
+      - url
+      - form_factor
+      - collection_period_last_date
+    properties:
+      url:
+        type: string
+        description: Normalized page URL the metrics are aggregated for.
+      form_factor:
+        type: string
+        description: >-
+          Device class of the record (PHONE, DESKTOP, TABLET) or
+          ALL_FORM_FACTORS when aggregated over every device class.
+      collection_period_first_date:
+        type:
+          - string
+          - "null"
+        format: date
+        description: First day of the 28-day collection period.
+      collection_period_last_date:
+        type: string
+        format: date
+        description: Last day of the 28-day collection period.
+      url_normalization_details:
+        type:
+          - object
+          - "null"
+        description: >-
+          Present when the requested URL was normalized (for example by
+          stripping query parameters) before the lookup.
+        additionalProperties: true
+        properties:
+          originalUrl:
+            type:
+              - string
+              - "null"
+            description: URL as requested.
+          normalizedUrl:
+            type:
+              - string
+              - "null"
+            description: URL that was looked up.
+      lcp_p75:
+        type:
+          - number
+          - "null"
+        description: >-
+          75th percentile of Largest Contentful Paint, in milliseconds.
+      lcp_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Rating of lcp_p75 - good up to 2500, needs_improvement up to 4000, poor above.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      inp_p75:
+        type:
+          - number
+          - "null"
+        description: >-
+          75th percentile of Interaction to Next Paint, in milliseconds.
+      inp_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Rating of inp_p75 - good up to 200, needs_improvement up to 500, poor above.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      cls_p75:
+        type:
+          - number
+          - "null"
+        description: >-
+          75th percentile of Cumulative Layout Shift, unitless.
+      cls_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Rating of cls_p75 - good up to 0.1, needs_improvement up to 0.25, poor above.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      core_web_vitals_status:
+        type:
+          - string
+          - "null"
+        description: >-
+          Worst status among LCP, INP and CLS, ignoring the ones without data. This is how the Search Console Core Web Vitals report rates a URL.
+        enum:
+          - good
+          - needs_improvement
+          - poor
+          - null
+      metrics:
+        $ref: "#/schemas/metrics"

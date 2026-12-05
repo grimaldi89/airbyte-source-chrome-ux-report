@@ -1,0 +1,51 @@
+data:
+  allowedHosts:
+    hosts:
+      - chromeuxreport.googleapis.com
+  registryOverrides:
+    oss:
+      enabled: true
+    cloud:
+      enabled: true
+  remoteRegistries:
+    pypi:
+      enabled: false
+      packageName: airbyte-source-chrome-ux-report
+  connectorBuildOptions:
+    baseImage: docker.io/airbyte/source-declarative-manifest:7.49.0@sha256:349bbed19f7f62315db4f04d87e2b0b52f9fd4b1131d78d6a981db1681d627ad
+  connectorSubtype: api
+  connectorType: source
+  definitionId: bb23dcdc-f320-453f-9d91-0c1313febe02
+  dockerImageTag: 0.0.1
+  dockerRepository: airbyte/source-chrome-ux-report
+  githubIssueLabel: source-chrome-ux-report
+  icon: icon.svg
+  license: ELv2
+  name: Chrome UX Report (CrUX)
+  releaseDate: "2026-11-26"
+  releaseStage: alpha
+  supportLevel: community
+  documentationUrl: https://docs.airbyte.com/integrations/sources/chrome-ux-report
+  tags:
+    - cdk:low-code
+    - language:manifest-only
+  connectorTestSuitesOptions:
+    - suite: unitTests
+    - suite: acceptanceTests
+      testSecrets:
+        - name: SECRET_SOURCE-CHROME-UX-REPORT__CREDS
+          fileName: config.json
+          secretStore:
+            type: GSM
+            alias: airbyte-connector-testing-secret-store
+  externalDocumentationUrls:
+    - title: CrUX API
+      url: https://developer.chrome.com/docs/crux/api
+      type: api_reference
+    - title: CrUX History API
+      url: https://developer.chrome.com/docs/crux/history-api
+      type: api_reference
+    - title: CrUX API quota
+      url: https://developer.chrome.com/docs/crux/api#rate-limits
+      type: rate_limits
+metadataSpecVersion: "1.0"
