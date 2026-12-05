@@ -44,3 +44,7 @@ poetry run pytest
 ## Documentation
 
 See [the full connector documentation](docs/integrations/sources/chrome-ux-report.md) for the configuration fields, the record schema, how the connector differs from raw API responses, and rate limits.
+
+## License
+
+[Elastic License 2.0 (ELv2)](LICENSE), the license Airbyte uses for its connectors.
