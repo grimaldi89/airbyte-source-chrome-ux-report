@@ -1,5 +1,7 @@
 # Airbyte source: Chrome UX Report (CrUX)
 
+[![CI](https://github.com/grimaldi89/airbyte-source-chrome-ux-report/actions/workflows/ci.yml/badge.svg)](https://github.com/grimaldi89/airbyte-source-chrome-ux-report/actions/workflows/ci.yml)
+
 An [Airbyte](https://airbyte.com) source connector that syncs real-user **Core Web Vitals** (LCP, INP, CLS and the other CrUX metrics) from Google's [Chrome UX Report](https://developer.chrome.com/docs/crux) for the origins and page URLs you choose.
 
 It reads the [CrUX API](https://developer.chrome.com/docs/crux/api) for the latest 28-day data and the [CrUX History API](https://developer.chrome.com/docs/crux/history-api) for up to 40 weeks of weekly data. Each record includes the 75th percentile of each Core Web Vital, rated `good`, `needs_improvement` or `poor`, so you can rebuild the Search Console Core Web Vitals report in your warehouse.
@@ -30,6 +32,8 @@ You can also define **custom reports**: extra streams, each with its own origins
 | :--- | :------- |
 | [`source-chrome-ux-report/`](source-chrome-ux-report/) | The connector: a low-code `manifest.yaml`, a custom record extractor in `components.py`, metadata and tests |
 | [`docs/integrations/sources/chrome-ux-report.md`](docs/integrations/sources/chrome-ux-report.md) | User documentation: setup, configuration fields, record schema, SQL to replicate the Search Console report, limitations |
+| [`docs/architecture.md`](docs/architecture.md) | Architecture: protocol commands, request flow, record model, state, error handling, and how the connector follows Airbyte conventions |
+| [`.github/`](.github/) | CI workflow and the scripts it uses |
 
 ## Docker image
 
@@ -49,8 +53,26 @@ To run the unit tests:
 
 ```bash
 cd source-chrome-ux-report/unit_tests
-poetry install
+poetry install --no-root
 poetry run pytest
+```
+
+## Continuous integration
+
+Every pull request and every push to `main` runs [the CI workflow](.github/workflows/ci.yml):
+
+| Job | What it checks |
+| :-- | :------------- |
+| Unit tests | `pytest` on Python 3.10, 3.11 and 3.12, with mocked HTTP |
+| Connector checks | `spec` and `discover` in the real base image; `metadata.yaml`, `manifest.yaml` and the changelog agree on versions |
+| Live tests | `check` with a valid and an invalid key, and a `read` against the real CrUX API. Runs only when the `CRUX_API_KEY` repository secret is set, and not for pull requests from forks |
+| Secret scan | [gitleaks](https://github.com/gitleaks/gitleaks) over the full history |
+
+To run the Docker checks locally, from `source-chrome-ux-report/`:
+
+```bash
+../.github/scripts/run_connector.sh spec > spec.jsonl
+python3 ../.github/scripts/check_output.py spec spec.jsonl
 ```
 
 ## Documentation

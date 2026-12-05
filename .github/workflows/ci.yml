@@ -1,0 +1,158 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CONNECTOR_DIR: source-chrome-ux-report
+  # Keep in sync with connectorBuildOptions.baseImage in metadata.yaml.
+  SDM_IMAGE: airbyte/source-declarative-manifest:7.49.0
+
+jobs:
+  unit-tests:
+    name: Unit tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    defaults:
+      run:
+        working-directory: ${{ env.CONNECTOR_DIR }}/unit_tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install Poetry
+        run: pipx install poetry
+      - name: Install dependencies
+        run: |
+          poetry env use "$(which python)"
+          poetry install --no-root
+      - name: Run unit tests
+        run: poetry run pytest -v
+
+  connector-checks:
+    name: Spec, discover and metadata checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.CONNECTOR_DIR }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the base image matches metadata.yaml
+        run: |
+          base_image=$(grep -oE 'airbyte/source-declarative-manifest:[0-9.]+' metadata.yaml)
+          echo "metadata.yaml: $base_image, workflow: $SDM_IMAGE"
+          test "docker.io/$base_image" = "docker.io/$SDM_IMAGE"
+
+      - name: Check the version has a changelog entry
+        run: |
+          version=$(grep -E '^\s+dockerImageTag:' metadata.yaml | awk '{print $2}' | tr -d '"')
+          doc=../docs/integrations/sources/chrome-ux-report.md
+          echo "dockerImageTag: $version"
+          grep -qE "^\|\s*${version//./\\.}\s*\|" "$doc" \
+            || { echo "::error file=docs/integrations/sources/chrome-ux-report.md::No changelog row for version $version"; exit 1; }
+
+      - name: Check the manifest version matches the base image
+        run: |
+          manifest_version=$(grep -E '^version:' manifest.yaml | awk '{print $2}')
+          image_version=${SDM_IMAGE##*:}
+          echo "manifest.yaml: $manifest_version, base image: $image_version"
+          test "$manifest_version" = "$image_version"
+
+      - name: Pull the declarative manifest image
+        run: docker pull "$SDM_IMAGE"
+
+      - name: spec
+        run: |
+          ../.github/scripts/run_connector.sh spec > spec.jsonl
+          python3 ../.github/scripts/check_output.py spec spec.jsonl
+
+      - name: discover
+        run: |
+          # discover makes no API calls, so a dummy key is enough. The custom
+          # report checks that dynamic streams are generated from the config.
+          mkdir -p secrets
+          cat > secrets/ci_config.json <<'EOF'
+          {
+            "api_key": "dummy-key-for-discover",
+            "origins": ["https://www.google.com"],
+            "urls": ["https://www.google.com/"],
+            "custom_reports": [
+              {"name": "ci_report", "report_type": "history", "aggregation": "url", "targets": ["https://www.google.com/"]}
+            ]
+          }
+          EOF
+          ../.github/scripts/run_connector.sh discover --config /secrets/ci_config.json > discover.jsonl
+          python3 ../.github/scripts/check_output.py discover discover.jsonl \
+            origin_records url_records origin_history url_history ci_report
+
+  live-tests:
+    name: Live check and read against the CrUX API
+    runs-on: ubuntu-latest
+    # Secrets aren't available to pull requests from forks, so this job only
+    # runs for branches of this repository. Set the CRUX_API_KEY repository
+    # secret to enable it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      CRUX_API_KEY: ${{ secrets.CRUX_API_KEY }}
+    defaults:
+      run:
+        working-directory: ${{ env.CONNECTOR_DIR }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.CRUX_API_KEY != ''
+      - name: Skip without an API key
+        if: env.CRUX_API_KEY == ''
+        working-directory: .
+        run: echo "::notice::CRUX_API_KEY secret is not set, skipping live tests."
+      - name: Write config
+        if: env.CRUX_API_KEY != ''
+        run: |
+          mkdir -p secrets
+          python3 - <<'EOF'
+          import json, os
+          config = json.load(open("integration_tests/sample_config.json"))
+          config["api_key"] = os.environ["CRUX_API_KEY"]
+          json.dump(config, open("secrets/config.json", "w"))
+          EOF
+      - name: check
+        if: env.CRUX_API_KEY != ''
+        run: |
+          ../.github/scripts/run_connector.sh check --config /secrets/config.json > check.jsonl
+          python3 ../.github/scripts/check_output.py check check.jsonl
+      - name: check with an invalid key fails
+        if: env.CRUX_API_KEY != ''
+        run: |
+          ../.github/scripts/run_connector.sh check --config /integration_tests/invalid_config.json > check_invalid.jsonl
+          python3 ../.github/scripts/check_output.py check-fails check_invalid.jsonl
+      - name: read
+        if: env.CRUX_API_KEY != ''
+        run: |
+          ../.github/scripts/run_connector.sh read --config /secrets/config.json \
+            --catalog /integration_tests/configured_catalog.json > read.jsonl
+          python3 ../.github/scripts/check_output.py read read.jsonl
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
