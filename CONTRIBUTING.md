@@ -45,7 +45,7 @@ Every pull request runs these checks, and they must pass before merging:
 
 | Check | What it does |
 | :---- | :----------- |
-| Branch policy | Pull requests into `main` must come from `dev`. |
+| Branch policy (protected) | Pull requests into `main` must come from `dev`. Runs on `pull_request_target`, so it always uses the workflow from `main` and a pull request can't edit it away. |
 | Version check | Applies the versioning rules below. |
 | Unit tests (Python 3.10, 3.11, 3.12) | `pytest` with mocked HTTP. |
 | Spec, discover and metadata checks | Runs `spec` and `discover` in the declarative manifest base image, and checks that `metadata.yaml`, `manifest.yaml` and the changelog agree. |

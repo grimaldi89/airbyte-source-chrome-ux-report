@@ -25,6 +25,7 @@ env:
   BASE_IMAGE: docker.io/airbyte/source-declarative-manifest:7.49.0
   IMAGE_REPOSITORY: ghcr.io/grimaldi89/source-chrome-ux-report
   ABCTL_CLUSTER: airbyte-abctl
+  ABCTL_VERSION: v0.30.4
 
 jobs:
   airbyte-e2e:
@@ -61,8 +62,16 @@ jobs:
 
       - name: Install Airbyte
         if: env.IS_FORK_PR != 'true'
+        env:
+          # The get.airbyte.com script looks up the latest release through the
+          # GitHub API without a token, which runners often get rate limited on.
+          # Download a pinned version with the workflow token instead.
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -LsfS https://get.airbyte.com | bash -
+          gh release download "$ABCTL_VERSION" --repo airbytehq/abctl \
+            --pattern "abctl-$ABCTL_VERSION-linux-amd64.tar.gz" --dir /tmp/abctl
+          tar -xzf "/tmp/abctl/abctl-$ABCTL_VERSION-linux-amd64.tar.gz" -C /tmp/abctl
+          sudo install -m 755 "$(find /tmp/abctl -type f -name abctl)" /usr/local/bin/abctl
           abctl version
           abctl local install --low-resource-mode --no-browser
 

@@ -22,7 +22,8 @@ jobs:
   branch-policy:
     name: Branch policy
     runs-on: ubuntu-latest
-    # main only accepts pull requests from dev. See CONTRIBUTING.md.
+    # Superseded by branch-policy.yml (pull_request_target), which a pull
+    # request can't edit. Kept until that workflow is on main and required.
     if: github.event_name == 'pull_request'
     steps:
       - name: Check the source branch
