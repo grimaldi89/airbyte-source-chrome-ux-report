@@ -104,6 +104,8 @@ A CDK upgrade is a PATCH bump unless it changes the connector's behavior. Also u
 
 [Dependabot](.github/dependabot.yml) opens grouped pull requests into `dev` every Monday for the GitHub Actions used by the workflows and for the unit test dependencies. They go through the same checks as any other pull request and don't need a version bump. Security alerts and security update pull requests are also enabled.
 
+Some alerts can't be fixed in this repository: `airbyte-cdk` pins some of its dependencies to exact versions (for example `nltk==3.9.4` and `wcmatch==10.0` in 7.49.0), and the connector has to use the same CDK as its base image. Dependabot can't update those, and each attempt fails. When the vulnerable code isn't used by the connector, which only calls the CrUX HTTP API and parses JSON, dismiss the alert as **tolerable risk** with a comment naming the CDK version that pins it. On every CDK upgrade, review the dismissed alerts (Security → Dependabot → Closed) and reopen any the new CDK lets you fix.
+
 ## Running the checks locally
 
 ```bash
