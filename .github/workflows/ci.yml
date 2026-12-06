@@ -1,10 +1,12 @@
 name: CI
 
 on:
+  # Runs on pull requests only: the dev ruleset requires branches to be up to
+  # date, so what a pull request tests is exactly what lands on dev.
   pull_request:
-  push:
-    branches: [main, dev]
   workflow_dispatch:
+  # On main, the Release workflow calls this before publishing anything.
+  workflow_call:
 
 permissions:
   contents: read
@@ -19,25 +21,6 @@ env:
   SDM_IMAGE: airbyte/source-declarative-manifest:7.49.0
 
 jobs:
-  branch-policy:
-    name: Branch policy
-    runs-on: ubuntu-latest
-    # Superseded by branch-policy.yml (pull_request_target), which a pull
-    # request can't edit. Kept until that workflow is on main and required.
-    if: github.event_name == 'pull_request'
-    steps:
-      - name: Check the source branch
-        env:
-          BASE: ${{ github.base_ref }}
-          HEAD: ${{ github.head_ref }}
-          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          echo "$HEAD -> $BASE"
-          if [ "$BASE" = "main" ] && { [ "$HEAD" != "dev" ] || [ "$SAME_REPO" != "true" ]; }; then
-            echo "::error::Pull requests into main must come from the dev branch of this repository. Open this pull request against dev instead."
-            exit 1
-          fi
-
   version-check:
     name: Version check
     runs-on: ubuntu-latest
@@ -183,3 +166,6 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Findings fail the check. Commenting needs a write token, which
+          # Dependabot pull requests don't get.
+          GITLEAKS_ENABLE_COMMENTS: false

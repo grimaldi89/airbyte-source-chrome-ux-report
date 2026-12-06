@@ -24,7 +24,7 @@ gitGraph
 | Branch | What goes there | How |
 | :----- | :-------------- | :-- |
 | `main` | Released code. Every version bump that reaches `main` is published. | Pull request **from `dev` only**, merge commit. No direct pushes. |
-| `dev` | Integration branch for the next release. | Pull request from a `feature/*`, `fix/*` or `docs/*` branch, squash or merge. No direct pushes. |
+| `dev` | Integration branch for the next release. | Pull request from a `feature/*`, `fix/*` or `docs/*` branch, squash or merge. No direct pushes. The branch must be up to date with `dev`: if `dev` moved, click **Update branch** and the checks run again. |
 | `feature/*`, `fix/*`, `docs/*` | One change each. | Branch off `dev`, open a pull request into `dev`. |
 
 To work on a change:
@@ -41,11 +41,11 @@ When `dev` is ready to release, open a pull request from `dev` into `main`.
 
 ## Checks on every pull request
 
-Every pull request runs these checks, and they must pass before merging:
+Every pull request runs these checks, and they must pass before merging. They run on pull requests only, not again after merging: because pull requests into `dev` must be up to date, the tested code is exactly what lands. On `main`, the Release workflow runs them before publishing.
 
 | Check | What it does |
 | :---- | :----------- |
-| Branch policy (protected) | Pull requests into `main` must come from `dev`. Runs on `pull_request_target`, so it always uses the workflow from `main` and a pull request can't edit it away. |
+| Branch policy (protected) | Pull requests into `main` must come from `dev`. A commit status set by [`branch-policy.yml`](.github/workflows/branch-policy.yml), which runs on `workflow_run` from the default branch's copy of the file, so a pull request can't edit it away. Forks can't set the status either: their token is read-only. |
 | Version check | Applies the versioning rules below. |
 | Unit tests (Python 3.10, 3.11, 3.12) | `pytest` with mocked HTTP. |
 | Spec, discover and metadata checks | Runs `spec` and `discover` in the declarative manifest base image, and checks that `metadata.yaml`, `manifest.yaml` and the changelog agree. |
@@ -80,11 +80,13 @@ Several pull requests into `dev` may each bump the version. The version that rea
 
 ## Releases
 
-Merging into `main` runs the [Release workflow](.github/workflows/release.yml). If the version in `metadata.yaml` has no `v<version>` tag yet, it:
+Merging into `main` runs the [Release workflow](.github/workflows/release.yml). It first runs the CI and E2E workflows on `main`, and stops if any of them fails. Then, if the version in `metadata.yaml` has no `v<version>` tag yet, it:
 
 1. builds the image for linux/amd64 and linux/arm64 and smoke-tests it with `spec`,
 2. pushes `ghcr.io/grimaldi89/source-chrome-ux-report:<version>` and `:latest`,
 3. creates the `v<version>` tag and a GitHub release with the changelog entry.
+
+E2E also runs on `main` every Monday, to catch changes in the CrUX API between releases.
 
 Published image tags are never overwritten. If the image tag already exists, only the git tag and release are created.
 
@@ -96,7 +98,11 @@ Change these together; the checks fail if they drift:
 - `version` in `manifest.yaml`
 - `SDM_IMAGE` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and `BASE_IMAGE` in [`.github/workflows/e2e.yml`](.github/workflows/e2e.yml)
 
-A CDK upgrade is a PATCH bump unless it changes the connector's behavior.
+A CDK upgrade is a PATCH bump unless it changes the connector's behavior. Also update `airbyte-cdk` in `unit_tests/poetry.lock` to the same version (`poetry update airbyte-cdk`); Dependabot leaves it alone so the tests always run on the CDK the connector ships with.
+
+## Dependency updates
+
+[Dependabot](.github/dependabot.yml) opens grouped pull requests into `dev` every Monday for the GitHub Actions used by the workflows and for the unit test dependencies. They go through the same checks as any other pull request and don't need a version bump. Security alerts and security update pull requests are also enabled.
 
 ## Running the checks locally
 
@@ -115,7 +121,7 @@ python3 .github/scripts/check_version.py origin/dev
 
 These settings live on GitHub and need a repository admin:
 
-1. **Secret:** Settings → Secrets and variables → Actions → New repository secret `CRUX_API_KEY`, with a Google Cloud API key restricted to the Chrome UX Report API.
+1. **Secret:** Settings → Secrets and variables → Actions → New repository secret `CRUX_API_KEY`, with a Google Cloud API key restricted to the Chrome UX Report API. Add the same secret under Settings → Secrets and variables → **Dependabot**, since pull requests from Dependabot only read secrets from there.
 2. **Rulesets:** Settings → Rules → Rulesets → New ruleset → **Import a ruleset**, once with [`.github/rulesets/main.json`](.github/rulesets/main.json) and once with [`.github/rulesets/dev.json`](.github/rulesets/dev.json).
 3. **Default branch:** Settings → General → Default branch → `dev`, so new pull requests target `dev`.
 4. **Package access:** in the `source-chrome-ux-report` package settings, under Manage Actions access, give this repository the **Write** role so the Release workflow can push images.

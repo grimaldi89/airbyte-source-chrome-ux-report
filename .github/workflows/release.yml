@@ -1,18 +1,17 @@
 name: Release
 
-# Runs when main changes. If metadata.yaml has a dockerImageTag that hasn't
-# been released yet, builds and pushes the image to GHCR for amd64 and arm64,
-# then creates the git tag v<version> and a GitHub release with the changelog
-# entry. Published versions are never overwritten.
+# Runs when main changes. First runs the CI and E2E workflows on main; only if
+# they pass, and metadata.yaml has a dockerImageTag that hasn't been released
+# yet, builds and pushes the image to GHCR for amd64 and arm64, then creates
+# the git tag v<version> and a GitHub release with the changelog entry.
+# Published versions are never overwritten.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
 
 concurrency:
   group: release
@@ -22,9 +21,27 @@ env:
   IMAGE_REPOSITORY: ghcr.io/grimaldi89/source-chrome-ux-report
 
 jobs:
+  tests:
+    name: Tests
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+    permissions:
+      contents: read
+
+  e2e:
+    name: E2E
+    uses: ./.github/workflows/e2e.yml
+    secrets: inherit
+    permissions:
+      contents: read
+
   release:
     name: Release
+    needs: [tests, e2e]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v4
         with:

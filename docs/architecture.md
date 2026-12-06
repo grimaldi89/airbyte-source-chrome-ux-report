@@ -214,8 +214,8 @@ Changes reach `main` through `dev`, and every pull request runs the checks above
 flowchart LR
   F["feature/* branch"] -- "PR: all checks + E2E" --> D["dev"]
   D -- "PR: branch policy + all checks + E2E" --> M["main"]
-  M -- "new dockerImageTag" --> R["Release workflow"]
-  R --> I["ghcr.io image<br/>amd64 + arm64"]
+  M --> R["Release workflow:<br/>CI + E2E on main"]
+  R -- "tests pass and<br/>new dockerImageTag" --> I["ghcr.io image<br/>amd64 + arm64"]
   R --> T["tag v&lt;version&gt;<br/>+ GitHub release"]
 ```
 
